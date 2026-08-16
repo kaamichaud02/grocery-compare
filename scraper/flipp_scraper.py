@@ -21,6 +21,7 @@ Usage:
 """
 import argparse
 import os
+import re
 import sys
 import time
 
@@ -104,6 +105,38 @@ def match_store(merchant_name, known_stores):
     return None
 
 
+def detect_unit(item):
+    """Essaie de deviner l'unité de vente (lb, kg, unité) à partir du texte
+    brut retourné par Flipp. La structure exacte varie selon les circulaires;
+    on regarde plusieurs champs texte possibles.
+
+    Retourne 'lb', 'kg', 'unité', ou None si rien de clair n'est détecté
+    (dans ce cas, le prix ne sera PAS normalisé en $/kg côté backend).
+    """
+    raw = item.get("raw", {})
+    text_fields = [
+        item.get("name", ""),
+        raw.get("pre_price_text", ""),
+        raw.get("price_text", ""),
+        raw.get("post_price_text", ""),
+        raw.get("description", ""),
+        raw.get("sale_story", ""),
+    ]
+    combined = " ".join(str(t) for t in text_fields if t).lower()
+
+    # Ordre important: on vérifie kg avant lb (kg peut contenir "kg" isolé),
+    # et on cherche des motifs courants de circulaires ("/lb", "4.99 lb", "11$/kg").
+    if re.search(r"/\s*kg\b|\bkg\b", combined):
+        return "kg"
+    if re.search(r"/\s*lb\b|\blb\b|\blbs\b|\bpound", combined):
+        return "lb"
+    if re.search(r"/\s*100\s?g\b", combined):
+        return None  # prix au 100g: pas géré automatiquement, à corriger manuellement
+    if re.search(r"\beach\b|\bea\.?\b|/\s*un\b|unité", combined):
+        return "unité"
+    return None
+
+
 def push_price(product_id, store_id, price, unit="unité"):
     payload = {
         "product_id": product_id,
@@ -152,13 +185,18 @@ def main():
         for item in results:
             store = match_store(item["merchant"], stores)
             store_label = store["name"] if store else f"(non reconnu: {item['merchant']})"
-            print(f"  {item['name']} — {item['price']:.2f} $ — {store_label}")
+            unit = detect_unit(item)
+            unit_label = unit if unit else "⚠️ non détectée"
+            print(f"  {item['name']} — {item['price']:.2f} $ [{unit_label}] — {store_label}")
 
             if store:
                 total_matches += 1
+                if not unit:
+                    print("    ⚠️  Unité non détectée, ce prix ne sera PAS normalisé en $/kg "
+                          "(à corriger manuellement au besoin).")
                 if args.commit:
                     try:
-                        push_price(product["id"], store["id"], item["price"])
+                        push_price(product["id"], store["id"], item["price"], unit=unit or "unité")
                         print("    ✅ Poussé vers la base")
                     except Exception as e:
                         print(f"    ❌ Erreur d'envoi: {e}")
