@@ -198,6 +198,29 @@ def serve_layout():
                                                "color": COLORS["text"], "fontWeight": "bold", "cursor": "pointer",
                                                "width": "100%", "fontSize": "15px"}),
                             html.Div(id="add-store-feedback", style={"marginTop": "10px", "color": COLORS["muted"]}),
+
+                            html.Hr(style={"margin": "24px 0", "borderColor": "#374151"}),
+
+                            html.H3("Ajouter un produit"),
+                            dcc.Input(id="new-product-name", type="text", placeholder="Nom du produit (ex: Lait 2% 2L)",
+                                      style={"width": "100%", "marginBottom": "10px", "padding": "10px",
+                                             "boxSizing": "border-box", "fontSize": "16px"}),
+                            dcc.Input(id="new-product-category", type="text", placeholder="Catégorie (optionnel)",
+                                      style={"width": "100%", "marginBottom": "10px", "padding": "10px",
+                                             "boxSizing": "border-box", "fontSize": "16px"}),
+                            dcc.Dropdown(
+                                id="new-product-unit",
+                                options=[{"label": u, "value": u} for u in ["kg", "L", "unité"]],
+                                placeholder="Unité de référence (pour comparer les prix)",
+                                value="kg",
+                                style={"marginBottom": "10px", "color": "#111"},
+                            ),
+                            html.Button("Ajouter le produit", id="add-product-btn", n_clicks=0,
+                                        style={"backgroundColor": "#374151", "border": "none",
+                                               "padding": "12px 20px", "borderRadius": "8px",
+                                               "color": COLORS["text"], "fontWeight": "bold", "cursor": "pointer",
+                                               "width": "100%", "fontSize": "15px"}),
+                            html.Div(id="add-product-feedback", style={"marginTop": "10px", "color": COLORS["muted"]}),
                         ],
                     ),
 
@@ -252,8 +275,9 @@ def fetch_stores():
     Output("product-dropdown", "options"),
     Output("compare-product-dropdown", "options"),
     Input("refresh-interval", "n_intervals"),
+    Input("add-product-btn", "n_clicks"),
 )
-def update_product_options(_):
+def update_product_options(_interval, _clicks):
     products = fetch_products()
     options = [{"label": p["name"], "value": p["id"]} for p in products]
     return options, options
@@ -294,6 +318,33 @@ def add_store(n_clicks, name, banner, user_email):
         return "❌ Erreur: " + e.response.text, name, banner
     except Exception as e:
         return "❌ Erreur: " + str(e), name, banner
+
+
+@app.callback(
+    Output("add-product-feedback", "children"),
+    Output("new-product-name", "value"),
+    Output("new-product-category", "value"),
+    Input("add-product-btn", "n_clicks"),
+    State("new-product-name", "value"),
+    State("new-product-category", "value"),
+    State("new-product-unit", "value"),
+    prevent_initial_call=True,
+)
+def add_product(n_clicks, name, category, unit):
+    if not name:
+        return "⚠️ Donne un nom au produit.", name, category
+    try:
+        r = requests.post(API_URL + "/products", json={
+            "name": name,
+            "category": category,
+            "reference_unit": unit or "kg",
+        }, timeout=5)
+        r.raise_for_status()
+        return "✅ Produit « " + name + " » ajouté.", "", ""
+    except requests.HTTPError as e:
+        return "❌ Erreur: " + e.response.text, name, category
+    except Exception as e:
+        return "❌ Erreur: " + str(e), name, category
 
 
 @app.callback(
