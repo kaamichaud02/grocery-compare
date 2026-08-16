@@ -8,7 +8,7 @@ from datetime import timedelta, date
 import requests
 import pandas as pd
 import plotly.express as px
-from flask import Flask, session, redirect, request, url_for
+from flask import Flask, session, redirect, request, url_for, has_request_context
 from authlib.integrations.flask_client import OAuth
 from dash import Dash, dcc, html, Input, Output, State, dash_table
 
@@ -99,9 +99,18 @@ app.index_string = """<!DOCTYPE html>
 
 
 def serve_layout():
-    """Layout servi à chaque chargement de page, pour afficher l'utilisateur connecté."""
-    user_name = session.get("user_name", "?")
-    user_email = session.get("user_email", "")
+    """Layout servi à chaque chargement de page, pour afficher l'utilisateur connecté.
+
+    Dash appelle cette fonction une fois au démarrage (hors contexte de requête,
+    pour valider la structure) puis à chaque vrai chargement de page. On protège
+    donc l'accès à `session` avec has_request_context().
+    """
+    if has_request_context():
+        user_name = session.get("user_name", "?")
+        user_email = session.get("user_email", "")
+    else:
+        user_name = "?"
+        user_email = ""
 
     return html.Div(
         style={"backgroundColor": COLORS["bg"], "minHeight": "100vh", "padding": "16px",
