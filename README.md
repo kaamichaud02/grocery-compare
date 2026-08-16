@@ -125,6 +125,56 @@ ALTER TABLE stores ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFA
 ALTER TABLE prices ADD COLUMN IF NOT EXISTS added_by TEXT;
 ```
 
+## Scraper Flipp (manuel)
+
+Le dossier `scraper/` contient un script qui interroge l'API non-officielle de
+Flipp (utilisée par leur site/app pour afficher les circulaires) et propose
+des correspondances avec tes produits et magasins déjà enregistrés.
+
+⚠️ **Important** : cette API n'est pas documentée officiellement par Wishabi/Flipp.
+Elle peut changer de structure sans préavis — si le script ne retourne plus
+rien, il faudra probablement ajuster le parsing dans `search_flipp()`
+(fonction dans `scraper/flipp_scraper.py`), en particulier les noms des champs
+JSON retournés (`--debug` affiche la réponse brute pour t'aider à voir ce qui
+a changé).
+
+### Utilisation
+
+```bash
+# Renseigne ton code postal dans .env (FLIPP_POSTAL_CODE), sans espace
+
+# Mode dry-run (par défaut) — affiche les correspondances trouvées, n'écrit rien
+docker compose --profile tools run --rm scraper
+
+# Mode réel — pousse les prix trouvés vers la base (source: 'scraped')
+docker compose --profile tools run --rm scraper --commit
+
+# Mode debug — affiche aussi les réponses JSON brutes de Flipp
+docker compose --profile tools run --rm scraper --debug
+```
+
+Le scraper ne se lance **jamais automatiquement** (il est sous un "profile"
+Docker Compose dédié) — tu dois explicitement lancer la commande à chaque fois,
+comme demandé.
+
+### Comment ça matche les magasins
+
+Le script compare le nom du marchand retourné par Flipp (ex: "Metro", "IGA")
+au nom de tes magasins déjà enregistrés dans la base, de façon insensible à
+la casse. Si un marchand Flipp ne correspond à aucun magasin connu, la ligne
+est affichée mais ignorée (rien n'est poussé) — ajoute d'abord le magasin via
+l'interface si tu veux capter ses prix.
+
+### Limites connues
+
+- Les prix "au poids" (ex: viande) ne sont pas toujours normalisés
+  correctement en $/kg par ce script simple — vérifie dans l'interface
+  après un `--commit` et corrige manuellement au besoin.
+- Le matching produit se fait sur le nom exact que tu as donné à tes produits
+  dans l'app — un nom trop générique ("Lait") donnera beaucoup de résultats à
+  trier, un nom trop précis ("Lait Natrel 2% 2L") pourrait ne rien trouver si
+  la circulaire utilise une formulation différente. Ajuste au besoin.
+
 ## Prochaines étapes possibles
 
 1. **Scraper** : ajouter un service `scraper/` (Python + BeautifulSoup ou Playwright)

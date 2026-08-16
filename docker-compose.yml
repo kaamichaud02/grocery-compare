@@ -29,3 +29,13 @@ services:
       - backend
     ports:
       - "8050:8050"
+
+  scraper:
+    build: ./scraper
+    container_name: grocery-scraper
+    profiles: ["tools"]   # ne démarre jamais avec `docker compose up`, seulement à la demande
+    environment:
+      API_URL: http://backend:8000
+      FLIPP_POSTAL_CODE: ${FLIPP_POSTAL_CODE}
+    depends_on:
+      - backend

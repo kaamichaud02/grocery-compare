@@ -1,0 +1,175 @@
+"""
+Scraper Flipp - comparateur de prix d'épicerie
+
+Utilise l'API non-officielle de Flipp (backflipp.wishabi.com), utilisée par le
+site/l'app Flipp pour afficher les circulaires. Cette API n'est pas documentée
+publiquement par Wishabi/Flipp — elle peut changer sans préavis. Si le script
+ne retourne plus rien, inspecte la réponse brute (voir --debug) et ajuste le
+parsing dans `search_flipp()`.
+
+Fonctionnement:
+1. Récupère la liste des produits déjà connus dans ta base (GET /products)
+2. Pour chaque produit, cherche des correspondances sur Flipp near ton code postal
+3. Filtre les résultats aux magasins déjà enregistrés dans ta base (par nom)
+4. Affiche les correspondances trouvées (mode --dry-run par défaut, ne pousse rien)
+5. Avec --commit, pousse les prix trouvés vers l'API avec source='scraped'
+
+Usage:
+    python flipp_scraper.py                  # dry-run, affiche seulement
+    python flipp_scraper.py --commit          # pousse réellement les prix
+    python flipp_scraper.py --debug           # affiche les réponses brutes de Flipp
+"""
+import argparse
+import os
+import sys
+import time
+
+import requests
+
+API_URL = os.getenv("API_URL", "http://localhost:8000")
+POSTAL_CODE = os.getenv("FLIPP_POSTAL_CODE", "")  # ex: J7P2K9 (sans espace)
+FLIPP_SEARCH_URL = "https://backflipp.wishabi.com/flipp/items/search"
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+    "Accept": "application/json",
+}
+
+
+def fetch_products():
+    r = requests.get(f"{API_URL}/products", timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
+def fetch_stores():
+    r = requests.get(f"{API_URL}/stores", timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
+def search_flipp(query, postal_code, debug=False):
+    """Interroge l'API Flipp pour un terme de recherche donné.
+
+    Retourne une liste de dicts normalisés: name, price, merchant, raw
+    """
+    params = {
+        "locale": "en-ca",
+        "postal_code": postal_code,
+        "q": query,
+    }
+    try:
+        resp = requests.get(FLIPP_SEARCH_URL, params=params, headers=HEADERS, timeout=15)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        print(f"  ⚠️  Erreur requête Flipp pour '{query}': {e}")
+        return []
+
+    if debug:
+        print(f"  [debug] Réponse brute pour '{query}':")
+        print(data)
+
+    items = data.get("items", [])
+    results = []
+    for item in items:
+        # La structure exacte des champs peut varier selon les mises à jour de
+        # l'API Flipp. Ajuste ici si les clés ont changé.
+        name = item.get("name") or item.get("item_name") or ""
+        price = item.get("current_price") or item.get("price")
+        merchant = (
+            item.get("merchant")
+            or item.get("merchant_name")
+            or (item.get("flyer", {}) or {}).get("merchant")
+            or ""
+        )
+        if not name or price is None:
+            continue
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            continue
+        results.append({"name": name, "price": price, "merchant": merchant, "raw": item})
+    return results
+
+
+def match_store(merchant_name, known_stores):
+    """Tente de faire correspondre le nom de marchand Flipp à un magasin connu
+    dans la base (comparaison insensible à la casse, sous-chaîne)."""
+    merchant_lower = merchant_name.lower()
+    for store in known_stores:
+        if store["name"].lower() in merchant_lower or merchant_lower in store["name"].lower():
+            return store
+    return None
+
+
+def push_price(product_id, store_id, price, unit="unité"):
+    payload = {
+        "product_id": product_id,
+        "store_id": store_id,
+        "price": price,
+        "unit": unit,
+        "source": "scraped",
+    }
+    r = requests.post(f"{API_URL}/prices", json=payload, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Scraper Flipp pour le comparateur de prix d'épicerie")
+    parser.add_argument("--commit", action="store_true",
+                         help="Pousse réellement les prix trouvés (par défaut: dry-run, affiche seulement)")
+    parser.add_argument("--postal-code", default=POSTAL_CODE,
+                         help="Code postal pour cibler les circulaires locales (ex: J7P2K9)")
+    parser.add_argument("--debug", action="store_true", help="Affiche les réponses brutes de Flipp")
+    args = parser.parse_args()
+
+    if not args.postal_code:
+        print("❌ Aucun code postal fourni. Utilise --postal-code ou la variable FLIPP_POSTAL_CODE.")
+        sys.exit(1)
+
+    print(f"🔎 Scraper Flipp — code postal: {args.postal_code} — mode: "
+          f"{'COMMIT (écriture réelle)' if args.commit else 'DRY-RUN (aucune écriture)'}")
+
+    products = fetch_products()
+    stores = fetch_stores()
+
+    if not products:
+        print("Aucun produit trouvé dans la base. Ajoute des produits avant de scraper.")
+        return
+
+    total_matches = 0
+    for product in products:
+        print(f"\n📦 {product['name']}")
+        results = search_flipp(product["name"], args.postal_code, debug=args.debug)
+
+        if not results:
+            print("  Aucun résultat Flipp pour ce produit.")
+            continue
+
+        for item in results:
+            store = match_store(item["merchant"], stores)
+            store_label = store["name"] if store else f"(non reconnu: {item['merchant']})"
+            print(f"  {item['name']} — {item['price']:.2f} $ — {store_label}")
+
+            if store:
+                total_matches += 1
+                if args.commit:
+                    try:
+                        push_price(product["id"], store["id"], item["price"])
+                        print("    ✅ Poussé vers la base")
+                    except Exception as e:
+                        print(f"    ❌ Erreur d'envoi: {e}")
+
+        time.sleep(1)  # petite pause pour ne pas marteler l'API Flipp
+
+    print(f"\n--- Terminé. {total_matches} correspondance(s) avec un magasin connu"
+          f"{' poussée(s) vers la base.' if args.commit else ' (dry-run, rien d’écrit).'}")
+    if not args.commit:
+        print("Relance avec --commit pour écrire réellement ces prix.")
+
+
+if __name__ == "__main__":
+    main()
