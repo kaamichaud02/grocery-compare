@@ -9,6 +9,7 @@ import requests
 import pandas as pd
 import plotly.express as px
 from flask import Flask, session, redirect, request, url_for, has_request_context
+from werkzeug.middleware.proxy_fix import ProxyFix
 from authlib.integrations.flask_client import OAuth
 from dash import Dash, dcc, html, Input, Output, State, dash_table
 
@@ -24,6 +25,12 @@ server = Flask(__name__)
 server.secret_key = SECRET_KEY
 server.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=SESSION_DAYS)
 server.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true"
+
+# Derrière Cloudflare Tunnel, les requêtes arrivent en HTTP au conteneur mais
+# étaient en HTTPS côté client. ProxyFix corrige request.scheme/host à partir
+# des en-têtes X-Forwarded-* pour que url_for(..., _external=True) génère
+# des URLs https:// correctes (requis par Google OAuth).
+server.wsgi_app = ProxyFix(server.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 oauth = OAuth(server)
 google = oauth.register(
