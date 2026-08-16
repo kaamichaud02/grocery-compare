@@ -137,6 +137,21 @@ def detect_unit(item):
     return None
 
 
+def fallback_unit_for_category(category):
+    """Estimation de dernier recours quand aucun texte d'unité n'est trouvé.
+
+    Au Québec, la viande/boucherie en circulaire est presque toujours vendue
+    au lb (même si le prix par kg est aussi affiché). On ne l'applique que
+    pour ces catégories — pour tout le reste, mieux vaut ne rien deviner.
+    """
+    if not category:
+        return None
+    category_lower = category.lower()
+    if any(kw in category_lower for kw in ["viande", "boucherie", "meat"]):
+        return "lb"
+    return None
+
+
 def push_price(product_id, store_id, price, unit="unité"):
     payload = {
         "product_id": product_id,
@@ -185,8 +200,20 @@ def main():
         for item in results:
             store = match_store(item["merchant"], stores)
             store_label = store["name"] if store else f"(non reconnu: {item['merchant']})"
-            unit = detect_unit(item)
-            unit_label = unit if unit else "⚠️ non détectée"
+
+            detected_unit = detect_unit(item)
+            if detected_unit:
+                unit = detected_unit
+                unit_label = unit
+            else:
+                fallback = fallback_unit_for_category(product.get("category"))
+                if fallback:
+                    unit = fallback
+                    unit_label = f"{fallback} (estimé, à vérifier)"
+                else:
+                    unit = None
+                    unit_label = "⚠️ non détectée"
+
             print(f"  {item['name']} — {item['price']:.2f} $ [{unit_label}] — {store_label}")
 
             if store:
@@ -194,6 +221,9 @@ def main():
                 if not unit:
                     print("    ⚠️  Unité non détectée, ce prix ne sera PAS normalisé en $/kg "
                           "(à corriger manuellement au besoin).")
+                elif not detected_unit:
+                    print("    ℹ️  Unité estimée par défaut pour cette catégorie — vérifie ce prix "
+                          "dans l'interface après coup.")
                 if args.commit:
                     try:
                         push_price(product["id"], store["id"], item["price"], unit=unit or "unité")
