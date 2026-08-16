@@ -371,7 +371,7 @@ def update_comparison(product_id, _):
     # Graphique d'historique
     df_hist = pd.DataFrame(history_data)
     if not df_hist.empty:
-        df_hist["recorded_at"] = pd.to_datetime(df_hist["recorded_at"])
+        df_hist["recorded_at"] = pd.to_datetime(df_hist["recorded_at"], format="mixed", utc=True)
         y_col_hist = "price_per_kg" if df_hist["price_per_kg"].notna().any() else "price"
         line_fig = px.line(df_hist.sort_values("recorded_at"), x="recorded_at", y=y_col_hist,
                             color="store_name", markers=True, title="Évolution des prix")
