@@ -165,6 +165,29 @@ la casse. Si un marchand Flipp ne correspond à aucun magasin connu, la ligne
 est affichée mais ignorée (rien n'est poussé) — ajoute d'abord le magasin via
 l'interface si tu veux capter ses prix.
 
+### Mode découverte — création automatique de produits
+
+Par défaut, le scraper part de tes produits existants et cherche leurs prix.
+Avec `--discover`, tu peux au contraire lui donner des termes génériques et le
+laisser créer les produits automatiquement :
+
+```bash
+# dry-run — affiche ce qui serait créé, sans rien écrire
+docker compose --profile tools run --rm scraper --discover poulet boeuf
+
+# création réelle
+docker compose --profile tools run --build --rm scraper --discover poulet --commit
+```
+
+Le script évite les doublons évidents (comparaison approximative des noms,
+insensible aux accents/casse) — mais reste prudent :
+
+⚠️ **Un terme trop générique (ex: "poulet" seul) peut créer beaucoup de
+produits d'un coup** (une entrée par variante trouvée en circulaire — poitrine,
+pilon, entier, biologique, etc.). Lance toujours d'abord en dry-run pour voir
+la liste avant de `--commit`. Tu peux ensuite supprimer les produits non
+désirés directement dans pgAdmin.
+
 ### Limites connues
 
 - Les prix "au poids" (ex: viande) ne sont pas toujours normalisés

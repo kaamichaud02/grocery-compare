@@ -14,12 +14,22 @@ Fonctionnement:
 4. Affiche les correspondances trouvées (mode --dry-run par défaut, ne pousse rien)
 5. Avec --commit, pousse les prix trouvés vers l'API avec source='scraped'
 
+Mode découverte (--discover):
+Au lieu de partir de tes produits existants, cherche un ou plusieurs termes
+génériques sur Flipp (ex: "poulet", "boeuf") et crée automatiquement les
+produits qui n'existent pas encore dans ta base (comparaison approximative
+du nom pour éviter les doublons). Comme pour le mode normal, rien n'est écrit
+sans --commit.
+
 Usage:
-    python flipp_scraper.py                  # dry-run, affiche seulement
-    python flipp_scraper.py --commit          # pousse réellement les prix
-    python flipp_scraper.py --debug           # affiche les réponses brutes de Flipp
+    python flipp_scraper.py                          # dry-run, affiche seulement
+    python flipp_scraper.py --commit                  # pousse réellement les prix
+    python flipp_scraper.py --debug                   # affiche les réponses brutes de Flipp
+    python flipp_scraper.py --discover poulet boeuf    # découverte, dry-run
+    python flipp_scraper.py --discover poulet --commit # découverte, création réelle
 """
 import argparse
+import difflib
 import os
 import re
 import sys
@@ -176,6 +186,43 @@ def fallback_unit_for_category(category):
     return None
 
 
+def clean_product_name(raw_name):
+    """Nettoie un nom d'article Flipp (souvent bilingue 'FR | EN') pour en
+    faire un nom de produit présentable. Garde la partie avant le '|'."""
+    name = raw_name.split("|")[0].strip()
+    return name.title() if name.isupper() else name
+
+
+def guess_category(item):
+    """Devine une catégorie à partir des champs de classification Flipp
+    (_L1/_L2), quand disponibles."""
+    raw = item.get("raw", {})
+    return raw.get("_L2") or raw.get("_L1") or None
+
+
+def find_matching_product(name, known_products, threshold=0.6):
+    """Cherche si `name` correspond déjà à un produit connu (comparaison
+    approximative, insensible aux accents/casse). Retourne le produit ou None.
+    """
+    name_norm = normalize_text(clean_product_name(name))
+    best_match, best_ratio = None, 0.0
+    for product in known_products:
+        product_norm = normalize_text(product["name"])
+        ratio = difflib.SequenceMatcher(None, name_norm, product_norm).ratio()
+        if ratio > best_ratio:
+            best_match, best_ratio = product, ratio
+    if best_ratio >= threshold:
+        return best_match
+    return None
+
+
+def create_product(name, category, reference_unit="kg"):
+    payload = {"name": name, "category": category, "reference_unit": reference_unit}
+    r = requests.post(f"{API_URL}/products", json=payload, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
 def push_price(product_id, store_id, price, unit="unité"):
     payload = {
         "product_id": product_id,
@@ -189,6 +236,101 @@ def push_price(product_id, store_id, price, unit="unité"):
     return r.json()
 
 
+def process_item_price(item, product, stores, args, is_new_product=False):
+    """Détermine l'unité, affiche le résultat, et pousse le prix si --commit.
+    Retourne True si une correspondance de magasin a été trouvée."""
+    store = match_store(item["merchant"], stores)
+    store_label = store["name"] if store else f"(non reconnu: {item['merchant']})"
+
+    detected_unit = detect_unit(item)
+    if detected_unit:
+        unit = detected_unit
+        unit_label = unit
+    else:
+        fallback = fallback_unit_for_category(product.get("category"))
+        if fallback:
+            unit = fallback
+            unit_label = f"{fallback} (estimé, à vérifier)"
+        else:
+            unit = None
+            unit_label = "⚠️ non détectée"
+
+    tag = " 🆕" if is_new_product else ""
+    print(f"  {item['name']} — {item['price']:.2f} $ [{unit_label}] — {store_label}{tag}")
+
+    if not store:
+        return False
+
+    if not unit:
+        print("    ⚠️  Unité non détectée, ce prix ne sera PAS normalisé en $/kg "
+              "(à corriger manuellement au besoin).")
+    elif not detected_unit:
+        print("    ℹ️  Unité estimée par défaut pour cette catégorie — vérifie ce prix "
+              "dans l'interface après coup.")
+
+    if args.commit:
+        try:
+            push_price(product["id"], store["id"], item["price"], unit=unit or "unité")
+            print("    ✅ Poussé vers la base")
+        except Exception as e:
+            print(f"    ❌ Erreur d'envoi: {e}")
+
+    return True
+
+
+def run_discover_mode(args, known_products, stores):
+    """Mode découverte: cherche des termes génériques sur Flipp et crée
+    automatiquement les produits qui n'existent pas encore dans la base."""
+    total_matches = 0
+    total_created = 0
+
+    for term in args.discover:
+        print(f"\n🔍 Découverte pour: {term}")
+        results = search_flipp(term, args.postal_code, debug=args.debug)
+
+        if not results:
+            print("  Aucun résultat Flipp pour ce terme.")
+            continue
+
+        for item in results:
+            existing = find_matching_product(item["name"], known_products)
+
+            if existing:
+                product = existing
+                is_new = False
+            else:
+                clean_name = clean_product_name(item["name"])
+                category = guess_category(item)
+                if args.commit:
+                    try:
+                        product = create_product(clean_name, category)
+                        known_products.append(product)  # évite les doublons dans cette même run
+                        total_created += 1
+                    except Exception as e:
+                        print(f"  ❌ Erreur création produit '{clean_name}': {e}")
+                        continue
+                else:
+                    # Dry-run: on simule un produit temporaire pour l'affichage,
+                    # rien n'est réellement créé.
+                    product = {"id": None, "name": clean_name, "category": category}
+                is_new = True
+
+            if is_new and not args.commit:
+                print(f"  📦 (nouveau produit, dry-run) {clean_product_name(item['name'])}"
+                      f" — catégorie: {product.get('category') or '—'}")
+
+            if process_item_price(item, product, stores, args, is_new_product=is_new):
+                total_matches += 1
+
+        time.sleep(1)
+
+    print(f"\n--- Terminé (découverte). {total_created} produit(s) créé(s), "
+          f"{total_matches} prix correspondant(s) à un magasin connu"
+          f"{' poussé(s).' if args.commit else ' (dry-run).'}")
+    if not args.commit:
+        print("Relance avec --commit pour créer réellement les produits et écrire les prix.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Scraper Flipp pour le comparateur de prix d'épicerie")
     parser.add_argument("--commit", action="store_true",
@@ -196,6 +338,9 @@ def main():
     parser.add_argument("--postal-code", default=POSTAL_CODE,
                          help="Code postal pour cibler les circulaires locales (ex: J7P2K9)")
     parser.add_argument("--debug", action="store_true", help="Affiche les réponses brutes de Flipp")
+    parser.add_argument("--discover", nargs="+", metavar="TERME",
+                         help="Mode découverte: cherche ces termes génériques sur Flipp et crée "
+                              "automatiquement les produits non encore connus (ex: --discover poulet boeuf)")
     args = parser.parse_args()
 
     if not args.postal_code:
@@ -208,8 +353,13 @@ def main():
     products = fetch_products()
     stores = fetch_stores()
 
+    if args.discover:
+        run_discover_mode(args, products, stores)
+        return
+
     if not products:
-        print("Aucun produit trouvé dans la base. Ajoute des produits avant de scraper.")
+        print("Aucun produit trouvé dans la base. Ajoute des produits avant de scraper, "
+              "ou utilise --discover pour laisser le scraper en créer automatiquement.")
         return
 
     total_matches = 0
@@ -222,38 +372,8 @@ def main():
             continue
 
         for item in results:
-            store = match_store(item["merchant"], stores)
-            store_label = store["name"] if store else f"(non reconnu: {item['merchant']})"
-
-            detected_unit = detect_unit(item)
-            if detected_unit:
-                unit = detected_unit
-                unit_label = unit
-            else:
-                fallback = fallback_unit_for_category(product.get("category"))
-                if fallback:
-                    unit = fallback
-                    unit_label = f"{fallback} (estimé, à vérifier)"
-                else:
-                    unit = None
-                    unit_label = "⚠️ non détectée"
-
-            print(f"  {item['name']} — {item['price']:.2f} $ [{unit_label}] — {store_label}")
-
-            if store:
+            if process_item_price(item, product, stores, args):
                 total_matches += 1
-                if not unit:
-                    print("    ⚠️  Unité non détectée, ce prix ne sera PAS normalisé en $/kg "
-                          "(à corriger manuellement au besoin).")
-                elif not detected_unit:
-                    print("    ℹ️  Unité estimée par défaut pour cette catégorie — vérifie ce prix "
-                          "dans l'interface après coup.")
-                if args.commit:
-                    try:
-                        push_price(product["id"], store["id"], item["price"], unit=unit or "unité")
-                        print("    ✅ Poussé vers la base")
-                    except Exception as e:
-                        print(f"    ❌ Erreur d'envoi: {e}")
 
         time.sleep(1)  # petite pause pour ne pas marteler l'API Flipp
 
