@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 import requests
 
@@ -50,6 +51,23 @@ def fetch_stores():
     return r.json()
 
 
+def normalize_text(text):
+    """Minuscules, sans accents, pour des comparaisons de mots insensibles à
+    la casse et aux accents (ex: 'désossés' -> 'desosses')."""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return text.lower()
+
+
+def is_relevant(query, item_name, min_word_len=4):
+    """Vérifie qu'au moins un mot significatif de la requête apparaît dans le
+    nom de l'article. Sert de garde-fou quand on retombe sur 'related_items',
+    qui contient beaucoup d'articles hors-sujet."""
+    query_words = [w for w in re.findall(r"\w+", normalize_text(query)) if len(w) >= min_word_len]
+    item_norm = normalize_text(item_name)
+    return any(w in item_norm for w in query_words)
+
+
 def search_flipp(query, postal_code, debug=False):
     """Interroge l'API Flipp pour un terme de recherche donné.
 
@@ -73,6 +91,12 @@ def search_flipp(query, postal_code, debug=False):
         print(data)
 
     items = data.get("items", [])
+    if not items:
+        # Flipp classe parfois les résultats pertinents sous "related_items"
+        # plutôt que "items" (ex: correspondance moins exacte sur le nom).
+        # On filtre ceux-ci par pertinence pour éviter le bruit.
+        candidates = data.get("related_items", [])
+        items = [it for it in candidates if it.get("name") and is_relevant(query, it["name"])]
     results = []
     for item in items:
         # La structure exacte des champs peut varier selon les mises à jour de
